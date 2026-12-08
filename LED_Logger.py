@@ -4600,13 +4600,7 @@ class LEDLoggerApp(QMainWindow):
             now = time.monotonic()
             if now - self._last_alert_sound_time >= 1.0:
                 self._last_alert_sound_time = now
-                try:
-                    self._plong_winsound.PlaySound(
-                        self._plong_wav,
-                        self._plong_winsound.SND_MEMORY | self._plong_winsound.SND_ASYNC,
-                    )
-                except Exception:
-                    pass
+                self._play_plong()
         entry = {
             "time": datetime.now().strftime("%H:%M:%S"),
             "color": color,
@@ -4650,6 +4644,18 @@ class LEDLoggerApp(QMainWindow):
             arrow = "▼" if new_expanded else "▶"
             time_item.setText(f"{arrow} {count}")
 
+    def _play_plong(self):
+        """Speel plong synchroon in een daemon-thread (SND_MEMORY + SND_ASYNC is niet toegestaan)."""
+        if not (self._plong_wav and self._plong_winsound):
+            return
+        import threading
+        def _play():
+            try:
+                self._plong_winsound.PlaySound(self._plong_wav, self._plong_winsound.SND_MEMORY)
+            except Exception:
+                pass
+        threading.Thread(target=_play, daemon=True).start()
+
     def _test_alert_sound(self):
         """Speel het alert geluid af ter verificatie — reset ook de debounce timer."""
         self._last_alert_sound_time = 0.0
@@ -4657,19 +4663,12 @@ class LEDLoggerApp(QMainWindow):
             QMessageBox.warning(self, "Alert Sound", "winsound niet beschikbaar op dit systeem.")
             return
         if not self._plong_wav:
-            # Probeer opnieuw te genereren
             try:
                 self._plong_wav = _make_plong_wav()
             except Exception as e:
                 QMessageBox.warning(self, "Alert Sound", f"Kon geluid niet genereren:\n{e}")
                 return
-        try:
-            self._plong_winsound.PlaySound(
-                self._plong_wav,
-                self._plong_winsound.SND_MEMORY | self._plong_winsound.SND_ASYNC,
-            )
-        except Exception as e:
-            QMessageBox.warning(self, "Alert Sound", f"Afspelen mislukt:\n{e}")
+        self._play_plong()
 
     def refresh_log_display(self):
         self.log_table.setUpdatesEnabled(False)
