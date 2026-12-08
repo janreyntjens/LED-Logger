@@ -12,6 +12,10 @@
   "display": {
     "mode": "window"
   },
+  "bundle": {
+    "build_command": ["pyinstaller", "LED_Logger.spec", "--noconfirm"],
+    "output_exe_glob": "dist/LED_Logger.exe"
+  },
   "multiviewer": {
     "min_version": "1.0.6",
     "tile_label": "LED Logger"
