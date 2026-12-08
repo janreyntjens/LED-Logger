@@ -4603,9 +4603,7 @@ class LEDLoggerApp(QMainWindow):
                 try:
                     self._plong_winsound.PlaySound(
                         self._plong_wav,
-                        self._plong_winsound.SND_MEMORY
-                        | self._plong_winsound.SND_ASYNC
-                        | self._plong_winsound.SND_NODEFAULT,
+                        self._plong_winsound.SND_MEMORY | self._plong_winsound.SND_ASYNC,
                     )
                 except Exception:
                     pass
@@ -4655,16 +4653,23 @@ class LEDLoggerApp(QMainWindow):
     def _test_alert_sound(self):
         """Speel het alert geluid af ter verificatie — reset ook de debounce timer."""
         self._last_alert_sound_time = 0.0
-        if self._plong_wav and self._plong_winsound:
+        if not self._plong_winsound:
+            QMessageBox.warning(self, "Alert Sound", "winsound niet beschikbaar op dit systeem.")
+            return
+        if not self._plong_wav:
+            # Probeer opnieuw te genereren
             try:
-                self._plong_winsound.PlaySound(
-                    self._plong_wav,
-                    self._plong_winsound.SND_MEMORY
-                    | self._plong_winsound.SND_ASYNC
-                    | self._plong_winsound.SND_NODEFAULT,
-                )
-            except Exception:
-                pass
+                self._plong_wav = _make_plong_wav()
+            except Exception as e:
+                QMessageBox.warning(self, "Alert Sound", f"Kon geluid niet genereren:\n{e}")
+                return
+        try:
+            self._plong_winsound.PlaySound(
+                self._plong_wav,
+                self._plong_winsound.SND_MEMORY | self._plong_winsound.SND_ASYNC,
+            )
+        except Exception as e:
+            QMessageBox.warning(self, "Alert Sound", f"Afspelen mislukt:\n{e}")
 
     def refresh_log_display(self):
         self.log_table.setUpdatesEnabled(False)
