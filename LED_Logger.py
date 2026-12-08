@@ -491,6 +491,7 @@ class HeliosSocket(QObject):
         self.ip = ip.strip()
         self.name = name
         self.active_errors = set()
+        self.last_seen_ok = False  # True zodra eerste bericht ontvangen is
         
         self.ws = QWebSocket()
         path = str(ws_path or "/api/v1/data/rpc/websocket").strip()
@@ -498,6 +499,7 @@ class HeliosSocket(QObject):
             path = "/" + path
         self.url = f"ws://{self.ip}{path}"
         self.ws.textMessageReceived.connect(self.on_message)
+        self.ws.disconnected.connect(self._on_disconnected)
         
         self.retry_timer = QTimer(self)
         self.retry_timer.timeout.connect(self.check_connection)
@@ -508,8 +510,25 @@ class HeliosSocket(QObject):
         if self.ws.state() == QAbstractSocket.UnconnectedState:
             self.ws.open(QUrl(self.url))
 
+    def _on_disconnected(self):
+        """Log een rode fout als een bestaande verbinding wegvalt."""
+        if self.last_seen_ok:
+            self.last_seen_ok = False
+            if "unreachable" not in self.active_errors:
+                self.active_errors.add("unreachable")
+                self.error_detected.emit(
+                    "red", f"{self.name}: Helios unreachable (connection lost)", self.ip
+                )
+
     def on_message(self, message):
         try:
+            # Detecteer herstel van verbinding
+            if not self.last_seen_ok:
+                self.last_seen_ok = True
+                if "unreachable" in self.active_errors:
+                    self.active_errors.discard("unreachable")
+                    self.error_detected.emit("green", f"{self.name}: Helios reconnected", self.ip)
+
             data = json.loads(message)
             params = data.get("params", {})
             current_message_errors = {}
