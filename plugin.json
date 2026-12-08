@@ -10,10 +10,7 @@
     "executable": "LED_Logger.exe"
   },
   "display": {
-    "mode": "web",
-    "port": 8090,
-    "url": "http://localhost:8090",
-    "fallback_ports": [8091, 8092, 8093, 8094]
+    "mode": "window"
   },
   "multiviewer": {
     "min_version": "1.0.6",
