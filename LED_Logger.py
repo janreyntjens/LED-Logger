@@ -4010,7 +4010,15 @@ class LEDLoggerApp(QMainWindow):
         
         self.rebuild_list()
         
-        btn_clr = QPushButton("CLEAR LOG / SAVE SESSION"); btn_clr.setCursor(Qt.PointingHandCursor); btn_clr.setStyleSheet("QPushButton { background: #2c0b0b; color: #ff8888; border-radius: 5px; padding: 12px; font-weight: bold; } QPushButton:hover { background: #e74c3c; color: white; }"); btn_clr.clicked.connect(self.clear_log); s_lay.addWidget(btn_clr); layout.addWidget(sidebar)
+        btn_clr = QPushButton("CLEAR LOG / SAVE SESSION"); btn_clr.setCursor(Qt.PointingHandCursor); btn_clr.setStyleSheet("QPushButton { background: #2c0b0b; color: #ff8888; border-radius: 5px; padding: 12px; font-weight: bold; } QPushButton:hover { background: #e74c3c; color: white; }"); btn_clr.clicked.connect(self.clear_log); s_lay.addWidget(btn_clr)
+
+        btn_test_sound = QPushButton("🔔 Test Alert Sound")
+        btn_test_sound.setCursor(Qt.PointingHandCursor)
+        btn_test_sound.setStyleSheet("QPushButton { background: #1a2a1a; color: #88ff88; border-radius: 5px; padding: 8px; font-weight: bold; } QPushButton:hover { background: #2a4a2a; color: white; }")
+        btn_test_sound.clicked.connect(self._test_alert_sound)
+        s_lay.addWidget(btn_test_sound)
+
+        layout.addWidget(sidebar)
         
         # Tabs
         self.tabs = QTabWidget()
@@ -4643,6 +4651,20 @@ class LEDLoggerApp(QMainWindow):
         if time_item is not None:
             arrow = "▼" if new_expanded else "▶"
             time_item.setText(f"{arrow} {count}")
+
+    def _test_alert_sound(self):
+        """Speel het alert geluid af ter verificatie — reset ook de debounce timer."""
+        self._last_alert_sound_time = 0.0
+        if self._plong_wav and self._plong_winsound:
+            try:
+                self._plong_winsound.PlaySound(
+                    self._plong_wav,
+                    self._plong_winsound.SND_MEMORY
+                    | self._plong_winsound.SND_ASYNC
+                    | self._plong_winsound.SND_NODEFAULT,
+                )
+            except Exception:
+                pass
 
     def refresh_log_display(self):
         self.log_table.setUpdatesEnabled(False)
