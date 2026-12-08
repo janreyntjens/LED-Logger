@@ -55,6 +55,30 @@ WEB_DEFAULT_PASSWORD = "1234"
 WINDOWS_APP_USER_MODEL_ID = "janreyntjens.LEDLogger"
 
 
+def _make_plong_wav() -> bytes:
+    """Genereer een zacht 'plong' geluid: sine wave 880Hz met exponentiële decay (~150ms)."""
+    import io, math, struct, wave as _wave
+    sample_rate = 44100
+    frequency = 880        # Hz (A5 — helder maar niet te hard)
+    duration = 0.15        # seconden
+    decay = 18.0           # hogere waarde = sneller uitsterven
+    amplitude = 0.35       # 0–1 (subtiel volume)
+    n = int(sample_rate * duration)
+    buf = io.BytesIO()
+    with _wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)   # 16-bit PCM
+        w.setframerate(sample_rate)
+        frames = bytearray()
+        for i in range(n):
+            t = i / sample_rate
+            envelope = math.exp(-decay * t)
+            sample = amplitude * envelope * math.sin(2 * math.pi * frequency * t)
+            frames += struct.pack("<h", int(sample * 32767))
+        w.writeframes(bytes(frames))
+    return buf.getvalue()
+
+
 def hash_password(password):
     return hashlib.sha256(str(password).encode("utf-8")).hexdigest()
 
@@ -1716,6 +1740,30 @@ COEX_BACKUP_STATUS_LABELS = {
     114: "primary failed, backup failed",
 }
 
+# MX40 periodieke telemetry-metrics (OID suffix na "70." → (label, unit)).
+# MX40 telemetry OID suffix → (label, unit).  NovaStar MIB 319.10.10.70 is niet publiek;
+# labels zijn empirisch vastgesteld op basis van waargenomen waarden.
+# Aanvullen via _trap_probe.py zodra nieuwe OIDs opduiken.
+MX40_METRIC_NAMES = {
+    # 70.1.x — waargenomen: 1.1 ≈ 4–14, 1.2 ≈ 57–65 → beide temperatuurmetingen °C
+    "1.1": ("Temp Sensor 1", "°C"),   # vermoedelijk ambient/intake
+    "1.2": ("Temp Sensor 2", "°C"),   # vermoedelijk cabinet/LED-tile
+    "2.1": ("Metric 2.1",    ""),
+    "2.2": ("Metric 2.2",    ""),
+    "3.1": ("Metric 3.1",    ""),
+    "3.2": ("Metric 3.2",    ""),
+    "4.1": ("Metric 4.1",    ""),
+}
+
+# Warn-bereik per suffix (warn_low, warn_high) → oranje als buiten bereik.
+# Alleen instellen als het bereik bekend en betrouwbaar is; liever leeg dan valse alarmen.
+MX40_METRIC_WARN_RANGE = {
+    "1.2": (0.0, 80.0),   # LED-tile temp: pas waarschuwen boven 80 °C
+}
+
+# Minimale absolute verandering vóór een info-log verschijnt (vermindert spam).
+MX40_TELEMETRY_CHANGE_THRESHOLD = 5.0
+
 class NovastarCoexSocket(QObject):
     """SNMP-based monitor voor Novastar COEX processors (MX2000 Pro etc.)."""
     error_detected = Signal(str, str, str)  # color, message, ip
@@ -2217,8 +2265,9 @@ class CoexTrapListener(QThread):
             "1.3.6.1.4.1.319.10.10.100.": CONTROLLER_INFO_PREFIX,
             "1.3.6.1.4.1.319.10.10.130.": SCREEN_INFO_PREFIX,
         }
-        MX40_TEMP_HOTSPOT_OID = "1.3.6.1.4.1.319.10.10.30.6.1.3.1.1"
-        MX40_METRIC_PREFIX = "1.3.6.1.4.1.319.10.10.70."
+        MX40_TEMP_HOTSPOT_OID   = "1.3.6.1.4.1.319.10.10.30.6.1.3.1.1"
+        MX40_RECV_STATUS_PREFIX = "1.3.6.1.4.1.319.10.10.30.6.1.1."  # per-receiver cable status: .{port}.{eth}.{tile}.{attr}=value
+        MX40_METRIC_PREFIX      = "1.3.6.1.4.1.319.10.10.70."
         ip_names = self.ip_names  # {ip: config_naam}
         # Poortnamen zoals VMP ze toont (1-3 OPT, 4-6 Eth met globaal poortnummer)
         PORT_NAMES = {
@@ -2320,6 +2369,45 @@ class CoexTrapListener(QThread):
                         ))
                     continue
 
+                # MX40 per-receiver kabelstatus: .30.6.1.1.{eth}.{line}.{tile}[.{attr}]=value
+                # eth=ethernet poort (bevestigd), tile=tile positie (bevestigd), line=onbekend (fiber/card?)
+                # attr=1 = link status (0=connected, 2=disconnected)
+                if oid_str.startswith(MX40_RECV_STATUS_PREFIX):
+                    try:
+                        suffix = oid_str[len(MX40_RECV_STATUS_PREFIX):]
+                        parts = suffix.split(".")
+                        if len(parts) in (3, 4):
+                            eth      = int(parts[0])
+                            line_idx = int(parts[1])
+                            tile     = int(parts[2])
+                            attr     = int(parts[3]) if len(parts) == 4 else 1
+                            link_val = int(val_str)
+                            if attr == 1:
+                                state_key = (src_ip, "recv", eth, line_idx, tile)
+                                prev_link = _cabinet_counts.get(state_key)
+                                _cabinet_counts[state_key] = link_val
+                                if prev_link != link_val:
+                                    line_label = PORT_NAMES.get(line_idx, f"Line{line_idx}")
+                                    if link_val == 2:
+                                        events.append(("red",
+                                            f"Error,Controller,{proc_name},MX40,{src_ip},--, {line_label}/Eth{eth} - Tile {tile} cable disconnected",
+                                            f"{oid_str}={val_str}"))
+                                    elif link_val == 0:
+                                        events.append(("green",
+                                            f"Recover,Controller,{proc_name},MX40,{src_ip},--, {line_label}/Eth{eth} - Tile {tile} cable connected",
+                                            f"{oid_str}={val_str}"))
+                                    else:
+                                        events.append(("orange",
+                                            f"Warning,Controller,{proc_name},MX40,{src_ip},--, {line_label}/Eth{eth} - Tile {tile} status {link_val}",
+                                            f"{oid_str}={val_str}"))
+                            else:
+                                raw_msgs.append(f"{oid_str}={val_str}")
+                        else:
+                            raw_msgs.append(f"{oid_str}={val_str}")
+                    except (ValueError, TypeError, IndexError):
+                        raw_msgs.append(f"{oid_str}={val_str}")
+                    continue
+
                 # MX40 periodieke metrics: suppress raw-spam, toon alleen betekenisvolle veranderingen.
                 if oid_str.startswith(MX40_METRIC_PREFIX):
                     try:
@@ -2332,12 +2420,28 @@ class CoexTrapListener(QThread):
                     prev_value = _mx40_metric_state.get(key)
                     _mx40_metric_state[key] = value
 
-                    # Alleen loggen als de metric zichtbaar wijzigt.
-                    if prev_value is not None and abs(value - prev_value) >= 2.0:
-                        metric_name = oid_str.replace(MX40_METRIC_PREFIX, "70.")
+                    suffix = oid_str[len(MX40_METRIC_PREFIX):]
+                    label, unit = MX40_METRIC_NAMES.get(suffix, (f"Metric {suffix}", ""))
+                    unit_str = f" {unit}" if unit else ""
+                    prev_str = f" (was {prev_value}{unit_str})" if prev_value is not None else ""
+
+                    warn_range = MX40_METRIC_WARN_RANGE.get(suffix)
+                    out_of_range = (
+                        warn_range is not None
+                        and not (warn_range[0] <= value <= warn_range[1])
+                    )
+
+                    if out_of_range:
+                        lo, hi = warn_range
+                        events.append((
+                            "orange",
+                            f"Warning,Controller,{proc_name},MX40,{src_ip},--, {label} out of range: {value}{unit_str}{prev_str} (normal {lo}–{hi}{unit_str})",
+                            f"{oid_str}={val_str}",
+                        ))
+                    elif prev_value is not None and abs(value - prev_value) >= MX40_TELEMETRY_CHANGE_THRESHOLD:
                         events.append((
                             "gray",
-                            f"Info,Controller,{proc_name},MX40,{src_ip},--, Telemetry {metric_name} changed to {value}",
+                            f"Info,Controller,{proc_name},MX40,{src_ip},--, {label} changed to {value}{unit_str}{prev_str}",
                             f"{oid_str}={val_str}",
                         ))
                     continue
@@ -3614,6 +3718,16 @@ class LEDLoggerApp(QMainWindow):
         self.processors = self.config["processors"]
         self.processor_widgets = {}; self.sockets = {}; self.coex_threads = {}; self.brompton_threads = {}; self.selected_ip = None; self.log_history = []
         self.helios_identify_state = {}
+
+        # Plong geluid voor rode logrijen
+        try:
+            import winsound as _winsound
+            self._plong_wav = _make_plong_wav()
+            self._plong_winsound = _winsound
+        except Exception:
+            self._plong_wav = None
+            self._plong_winsound = None
+        self._last_alert_sound_time = 0.0
         self.helios_identify_checkboxes = {}
         self.live_group_expanded = {}
         self.log_row_meta = {}
@@ -3915,7 +4029,7 @@ class LEDLoggerApp(QMainWindow):
         self.log_table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeToContents)
         self.log_table.horizontalHeader().setSectionResizeMode(7, QHeaderView.Stretch)
         self.log_table.horizontalHeader().setSectionResizeMode(8, QHeaderView.Interactive)
-        self.log_table.setColumnWidth(8, 280)
+        self.log_table.setColumnWidth(8, 450)
         self.log_table.verticalHeader().setVisible(False)
         self.log_table.setSelectionMode(QTableWidget.NoSelection)
         self.log_table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -4277,8 +4391,19 @@ class LEDLoggerApp(QMainWindow):
         desc = parts[6].strip()
         info = {"mac": "", "sfp": "", "output": "", "chain_pos": ""}
 
-        # Voorbeeld: OUT1/OPT Port1 - Eth Port5 - Receiving cards : 1
-        if " - Eth Port" in desc and "/OPT Port" in desc:
+        # MX40 receiver cable: "OPT Port3/Eth2 - Tile 5 cable ..."
+        if "/Eth" in desc and " - Tile " in desc:
+            try:
+                port_part, eth_rest = desc.split("/Eth", 1)
+                info["sfp"] = port_part.replace("Port", "").replace("OPT ", "").replace("Eth ", "").strip()
+                eth_str, tile_rest = eth_rest.split(" - Tile ", 1)
+                info["output"] = eth_str.strip()
+                info["chain_pos"] = tile_rest.split()[0].strip()
+            except (IndexError, ValueError):
+                return {}
+
+        # MX2000 Pro: "OUT1/OPT Port1 - Eth Port5 - Receiving cards : 1"
+        elif " - Eth Port" in desc and "/OPT Port" in desc:
             try:
                 left, right = desc.split(" - Eth Port", 1)
                 sfp_part = left.split("/OPT Port", 1)[1]
@@ -4461,6 +4586,21 @@ class LEDLoggerApp(QMainWindow):
         color = normalize_log_color(color, ip)
         msg = self._strip_ip_from_controller_csv(msg)
         msg = self._normalize_recover_text(msg)
+
+        # Zacht plong geluid bij rode logrijen (max 1x per seconde)
+        if color == "red" and self._plong_wav and self._plong_winsound:
+            now = time.monotonic()
+            if now - self._last_alert_sound_time >= 1.0:
+                self._last_alert_sound_time = now
+                try:
+                    self._plong_winsound.PlaySound(
+                        self._plong_wav,
+                        self._plong_winsound.SND_MEMORY
+                        | self._plong_winsound.SND_ASYNC
+                        | self._plong_winsound.SND_NODEFAULT,
+                    )
+                except Exception:
+                    pass
         entry = {
             "time": datetime.now().strftime("%H:%M:%S"),
             "color": color,
