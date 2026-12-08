@@ -4012,11 +4012,14 @@ class LEDLoggerApp(QMainWindow):
         
         btn_clr = QPushButton("CLEAR LOG / SAVE SESSION"); btn_clr.setCursor(Qt.PointingHandCursor); btn_clr.setStyleSheet("QPushButton { background: #2c0b0b; color: #ff8888; border-radius: 5px; padding: 12px; font-weight: bold; } QPushButton:hover { background: #e74c3c; color: white; }"); btn_clr.clicked.connect(self.clear_log); s_lay.addWidget(btn_clr)
 
-        btn_test_sound = QPushButton("🔔 Test Alert Sound")
-        btn_test_sound.setCursor(Qt.PointingHandCursor)
-        btn_test_sound.setStyleSheet("QPushButton { background: #1a2a1a; color: #88ff88; border-radius: 5px; padding: 8px; font-weight: bold; } QPushButton:hover { background: #2a4a2a; color: white; }")
-        btn_test_sound.clicked.connect(self._test_alert_sound)
-        s_lay.addWidget(btn_test_sound)
+        self._alert_sound_enabled = bool(self.config.get("alert_sound", True))
+        self.btn_alert_sound = QPushButton()
+        self.btn_alert_sound.setCursor(Qt.PointingHandCursor)
+        self.btn_alert_sound.setCheckable(True)
+        self.btn_alert_sound.setChecked(self._alert_sound_enabled)
+        self._update_alert_sound_btn()
+        self.btn_alert_sound.clicked.connect(self._toggle_alert_sound)
+        s_lay.addWidget(self.btn_alert_sound)
 
         layout.addWidget(sidebar)
         
@@ -4596,7 +4599,7 @@ class LEDLoggerApp(QMainWindow):
         msg = self._normalize_recover_text(msg)
 
         # Zacht plong geluid bij rode logrijen (max 1x per seconde)
-        if color == "red" and self._plong_wav and self._plong_winsound:
+        if color == "red" and self._alert_sound_enabled and self._plong_wav and self._plong_winsound:
             now = time.monotonic()
             if now - self._last_alert_sound_time >= 1.0:
                 self._last_alert_sound_time = now
@@ -4645,7 +4648,7 @@ class LEDLoggerApp(QMainWindow):
             time_item.setText(f"{arrow} {count}")
 
     def _play_plong(self):
-        """Speel plong synchroon in een daemon-thread (SND_MEMORY + SND_ASYNC is niet toegestaan)."""
+        """Speel plong synchroon in een daemon-thread (SND_MEMORY + SND_ASYNC is niet toegelaten)."""
         if not (self._plong_wav and self._plong_winsound):
             return
         import threading
@@ -4656,18 +4659,32 @@ class LEDLoggerApp(QMainWindow):
                 pass
         threading.Thread(target=_play, daemon=True).start()
 
+    def _update_alert_sound_btn(self):
+        """Update de knoptekst en stijl op basis van de huidige staat."""
+        if self._alert_sound_enabled:
+            self.btn_alert_sound.setText("🔔 Alert Sound: AAN")
+            self.btn_alert_sound.setStyleSheet(
+                "QPushButton { background: #1a2a1a; color: #88ff88; border-radius: 5px; padding: 8px; font-weight: bold; }"
+                "QPushButton:hover { background: #2a4a2a; color: white; }"
+            )
+        else:
+            self.btn_alert_sound.setText("🔇 Alert Sound: UIT")
+            self.btn_alert_sound.setStyleSheet(
+                "QPushButton { background: #1e1e1e; color: #555; border-radius: 5px; padding: 8px; font-weight: bold; }"
+                "QPushButton:hover { background: #2a2a2a; color: #888; }"
+            )
+
+    def _toggle_alert_sound(self, checked: bool):
+        """Zet alert sound aan of uit. Speelt één keer plong bij inschakelen."""
+        self._alert_sound_enabled = checked
+        self._update_alert_sound_btn()
+        self.config["alert_sound"] = checked
+        save_config(self.config)
+        if checked:
+            self._play_plong()
+
     def _test_alert_sound(self):
-        """Speel het alert geluid af ter verificatie — reset ook de debounce timer."""
-        self._last_alert_sound_time = 0.0
-        if not self._plong_winsound:
-            QMessageBox.warning(self, "Alert Sound", "winsound niet beschikbaar op dit systeem.")
-            return
-        if not self._plong_wav:
-            try:
-                self._plong_wav = _make_plong_wav()
-            except Exception as e:
-                QMessageBox.warning(self, "Alert Sound", f"Kon geluid niet genereren:\n{e}")
-                return
+        """Verouderd — gebruik _toggle_alert_sound."""
         self._play_plong()
 
     def refresh_log_display(self):
