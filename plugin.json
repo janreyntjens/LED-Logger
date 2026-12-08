@@ -1,0 +1,22 @@
+{
+  "id": "led-logger",
+  "name": "LED Logger",
+  "version": "1.1.3",
+  "description": "Scan for Megapixel Helios and Novastar COEX processors - Log and store Alerts",
+  "type": "native_app",
+  "icon": "logo.ico",
+  "launch": {
+    "script": "LED_Logger.py",
+    "executable": "LED_Logger.exe"
+  },
+  "display": {
+    "mode": "web",
+    "port": 8090,
+    "url": "http://localhost:8090",
+    "fallback_ports": [8091, 8092, 8093, 8094]
+  },
+  "multiviewer": {
+    "min_version": "1.0.6",
+    "tile_label": "LED Logger"
+  }
+}
